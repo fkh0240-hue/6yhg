@@ -1,0 +1,107 @@
+name: Build APK from newest ZIP
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick newest ZIP and extract it
+        id: src
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(*.zip)
+          [ ${#zips[@]} -gt 0 ] || { echo "ERROR: no .zip file in repo root"; exit 1; }
+
+          # newest = latest commit time; ties broken by version-style name sort
+          best=""; best_t=-1
+          while IFS= read -r z; do
+            t=$(git log -1 --format=%ct -- "$z" 2>/dev/null || echo 0)
+            t=${t:-0}
+            if [ "$t" -gt "$best_t" ]; then best_t=$t; best="$z"; fi
+          done < <(printf '%s\n' "${zips[@]}" | sort -V)
+          echo "Using ZIP: $best"
+
+          rm -rf _src && mkdir _src
+          unzip -q "$best" -d _src
+
+          settings=$(find _src -name settings.gradle.kts -o -name settings.gradle | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          [ -n "$settings" ] || { echo "ERROR: no settings.gradle(.kts) in ZIP"; exit 1; }
+          dir=$(dirname "$settings")
+          [ -f "$dir/app/build.gradle.kts" ] || [ -f "$dir/app/build.gradle" ] || { echo "ERROR: no app module in $dir"; exit 1; }
+          echo "Project dir: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "zip=$best" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
+
+      - name: Set up Gradle 9.7.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.0'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.src.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Run unit tests (does not block the APK)
+        continue-on-error: true
+        working-directory: ${{ steps.src.outputs.dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee "$GITHUB_WORKSPACE/gradle-test.log"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-${{ github.run_number }}
+          path: ${{ steps.src.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload logs if the build failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-logs-${{ github.run_number }}
+          path: |
+            gradle-build.log
+            gradle-test.log
+            ${{ steps.src.outputs.dir }}/app/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
