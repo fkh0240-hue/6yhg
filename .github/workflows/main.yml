@@ -30,7 +30,6 @@ jobs:
           zips=(*.zip)
           [ ${#zips[@]} -gt 0 ] || { echo "ERROR: no .zip file in repo root"; exit 1; }
 
-          # newest = latest commit time; ties broken by version-style name sort
           best=""; best_t=-1
           while IFS= read -r z; do
             t=$(git log -1 --format=%ct -- "$z" 2>/dev/null || echo 0)
@@ -56,14 +55,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
+      - name: Install Android SDK packages (runner already has the SDK)
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "Using $SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
 
       - name: Set up Gradle 9.7.0
         uses: gradle/actions/setup-gradle@v4
