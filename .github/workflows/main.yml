@@ -60,8 +60,12 @@ jobs:
         run: |
           SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           echo "Using $SDKM"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platform-tools" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0"
+          set +e
+          yes | "$SDKM" --licenses > /dev/null
+          set -e
+          "$SDKM" "platform-tools" "build-tools;36.0.0" "build-tools;37.0.0"
+          "$SDKM" "platforms;android-37.0" || "$SDKM" "platforms;android-37"
+          ls "$ANDROID_HOME/platforms"
 
       - name: Set up Gradle 9.7.0
         uses: gradle/actions/setup-gradle@v4
